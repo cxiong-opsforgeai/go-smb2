@@ -10,7 +10,7 @@ import (
 )
 
 // fakeFiles serves one file on a disk share after a fakeServer login, for
-// reads, writes and a directory listing. Like a
+// reads, writes, its security descriptor and a directory listing. Like a
 // server enforcing an append-only handle, it appends every WRITE to the file
 // whatever its offset when appendOnly is set. It grants enough credits for
 // pipelining and records whether a request arrived while a WRITE was still
@@ -20,6 +20,8 @@ type fakeFiles struct {
 
 	// shareFlags and shareCapabilities fill the TREE_CONNECT response.
 	shareFlags, shareCapabilities uint32
+	// securityDescriptor answers a QUERY_INFO for security information.
+	securityDescriptor []byte
 	// listing answers the first QUERY_DIRECTORY; the ones after it get
 	// STATUS_NO_MORE_FILES.
 	listing []byte
@@ -96,6 +98,14 @@ func (f *fakeFiles) answer(req []byte) []byte {
 		body[64] = 1                                 // FileId
 		return response(req, STATUS_SUCCESS, body)
 	case SMB2_QUERY_INFO:
+		if QueryInfoRequestDecoder(req[64:]).InfoType() == INFO_SECURITY {
+			body := make([]byte, 8+len(f.securityDescriptor))
+			le.PutUint16(body[0:], 9)
+			le.PutUint16(body[2:], 64+8)
+			le.PutUint32(body[4:], uint32(len(f.securityDescriptor)))
+			copy(body[8:], f.securityDescriptor)
+			return response(req, STATUS_SUCCESS, body)
+		}
 		body := make([]byte, 8+24) // FileStandardInformation
 		le.PutUint16(body[0:], 9)
 		le.PutUint16(body[2:], 64+8)
