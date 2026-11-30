@@ -850,13 +850,26 @@ func (fs *Share) Chmod(name string, mode os.FileMode) error {
 }
 
 func (fs *Share) ReadDir(dirname string) ([]os.FileInfo, error) {
+	return fs.readDir(dirname, FileDirectoryInformation)
+}
+
+// ReadDirFull is ReadDir asking for FileIdFullDirectoryInformation (MS-FSCC
+// 2.4.24) instead of FileDirectoryInformation, so that each entry's *FileStat
+// also carries its ReparseTag and FileId. A server need not support the
+// class; one that does not fails the call with STATUS_NOT_SUPPORTED (MS-SMB2
+// 3.3.5.18).
+func (fs *Share) ReadDirFull(dirname string) ([]os.FileInfo, error) {
+	return fs.readDir(dirname, FileIdFullDirectoryInformation)
+}
+
+func (fs *Share) readDir(dirname string, class uint8) ([]os.FileInfo, error) {
 	f, err := fs.Open(dirname)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 
-	fis, err := f.Readdir(-1)
+	fis, err := f.readdirClass(-1, class)
 	if err != nil {
 		return nil, err
 	}
@@ -1444,6 +1457,10 @@ func (f *File) readLoaned(creditCharge uint16, m int, off int64) (bs []byte, err
 }
 
 func (f *File) Readdir(n int) (fi []os.FileInfo, err error) {
+	return f.readdirClass(n, FileDirectoryInformation)
+}
+
+func (f *File) readdirClass(n int, class uint8) (fi []os.FileInfo, err error) {
 	f.m.Lock()
 	defer f.m.Unlock()
 
@@ -1452,7 +1469,7 @@ func (f *File) Readdir(n int) (fi []os.FileInfo, err error) {
 			f.dirents = []os.FileInfo{}
 		}
 		for n <= 0 || n > len(f.dirents) {
-			dirents, err := f.readdir("*")
+			dirents, err := f.readdir("*", class)
 			if len(dirents) > 0 {
 				f.dirents = append(f.dirents, dirents...)
 			}
@@ -2522,9 +2539,9 @@ func ioctlOutput(r IoctlResponseDecoder, maxOutputResponse uint32, err error) ([
 	return output, err
 }
 
-func (f *File) readdir(pattern string) (fi []os.FileInfo, err error) {
+func (f *File) readdir(pattern string, class uint8) (fi []os.FileInfo, err error) {
 	req := &QueryDirectoryRequest{
-		FileInfoClass:      FileDirectoryInformation,
+		FileInfoClass:      class,
 		Flags:              0,
 		FileIndex:          0,
 		OutputBufferLength: uint32(f.maxTransactSize()),
@@ -2567,23 +2584,26 @@ func (f *File) readdir(pattern string) (fi []os.FileInfo, err error) {
 		return nil, &InvalidResponseError{"broken query directory response format"}
 	}
 
-	return parseDirectoryEntries(r.OutputBuffer())
+	return parseDirectoryEntries(r.OutputBuffer(), class)
 }
 
-// parseDirectoryEntries walks the FILE_DIRECTORY_INFORMATION chain of a
-// QUERY_DIRECTORY response. Split out of readdir so the bounds check on the
-// server-controlled NextEntryOffset can be tested without a server.
-func parseDirectoryEntries(output []byte) (fi []os.FileInfo, err error) {
+// parseDirectoryEntries walks the chain of FileDirectoryInformation or
+// FileIdFullDirectoryInformation entries of a QUERY_DIRECTORY response. Split
+// out of readdir so the bounds check on the server-controlled NextEntryOffset
+// can be tested without a server.
+func parseDirectoryEntries(output []byte, class uint8) (fi []os.FileInfo, err error) {
 	for {
-		info := FileDirectoryInformationDecoder(output)
-		if info.IsInvalid() {
-			return nil, &InvalidResponseError{"broken query directory response format"}
-		}
+		var st *FileStat
+		var next uint32
+		var end uint64 // of the fixed fields and the name
 
-		name := info.FileName()
-
-		if name != "." && name != ".." {
-			fi = append(fi, &FileStat{
+		switch class {
+		case FileIdFullDirectoryInformation:
+			info := FileIdFullDirectoryInformationDecoder(output)
+			if info.IsInvalid() {
+				return nil, &InvalidResponseError{"broken query directory response format"}
+			}
+			st = &FileStat{
 				CreationTime:   time.Unix(0, info.CreationTime().Nanoseconds()),
 				LastAccessTime: time.Unix(0, info.LastAccessTime().Nanoseconds()),
 				LastWriteTime:  time.Unix(0, info.LastWriteTime().Nanoseconds()),
@@ -2591,20 +2611,44 @@ func parseDirectoryEntries(output []byte) (fi []os.FileInfo, err error) {
 				EndOfFile:      info.EndOfFile(),
 				AllocationSize: info.AllocationSize(),
 				FileAttributes: info.FileAttributes(),
-				FileName:       name,
-			})
+				FileName:       info.FileName(),
+				FileId:         info.FileId(),
+			}
+			if st.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				st.ReparseTag = info.EaSize()
+			}
+			next, end = info.NextEntryOffset(), 80+uint64(info.FileNameLength())
+		default:
+			info := FileDirectoryInformationDecoder(output)
+			if info.IsInvalid() {
+				return nil, &InvalidResponseError{"broken query directory response format"}
+			}
+			st = &FileStat{
+				CreationTime:   time.Unix(0, info.CreationTime().Nanoseconds()),
+				LastAccessTime: time.Unix(0, info.LastAccessTime().Nanoseconds()),
+				LastWriteTime:  time.Unix(0, info.LastWriteTime().Nanoseconds()),
+				ChangeTime:     time.Unix(0, info.ChangeTime().Nanoseconds()),
+				EndOfFile:      info.EndOfFile(),
+				AllocationSize: info.AllocationSize(),
+				FileAttributes: info.FileAttributes(),
+				FileName:       info.FileName(),
+			}
+			next, end = info.NextEntryOffset(), 64+uint64(info.FileNameLength())
 		}
 
-		next := info.NextEntryOffset()
+		if st.FileName != "." && st.FileName != ".." {
+			fi = append(fi, st)
+		}
+
 		if next == 0 {
 			return fi, nil
 		}
 
 		// Server-controlled; slicing past the end would panic the caller.
-		// The 8-byte alignment MS-FSCC 2.4.10 requires also puts the next
-		// entry at or past the end of this one, so an offset that does not
-		// advance is malformed.
-		if uint64(next) < 64+uint64(info.FileNameLength()) || uint64(next) >= uint64(len(output)) {
+		// The 8-byte alignment MS-FSCC 2.4.10 and 2.4.24 require also puts
+		// the next entry at or past the end of this one, so an offset that
+		// does not advance is malformed.
+		if uint64(next) < end || uint64(next) >= uint64(len(output)) {
 			return nil, &InvalidResponseError{"broken query directory response format"}
 		}
 
@@ -2736,6 +2780,15 @@ type FileStat struct {
 	AllocationSize int64
 	FileAttributes uint32
 	FileName       string
+
+	// ReparseTag is the reparse point's tag (MS-FSCC 2.1.2.1) when
+	// FileAttributes has FILE_ATTRIBUTE_REPARSE_POINT. Only ReadDirFull
+	// fills it.
+	ReparseTag uint32
+
+	// FileId is the file's 64-bit ID (MS-FSCC 2.4.24). Only ReadDirFull
+	// fills it.
+	FileId uint64
 }
 
 func (fs *FileStat) Name() string {

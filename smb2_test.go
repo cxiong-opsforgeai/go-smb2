@@ -196,6 +196,66 @@ func TestReaddir(t *testing.T) {
 	}
 }
 
+func TestReadDirFull(t *testing.T) {
+	if fs == nil {
+		t.Skip()
+	}
+	testDir := fmt.Sprintf("testDir-%d-TestReadDirFull", os.Getpid())
+	err := fs.Mkdir(testDir, 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.RemoveAll(testDir)
+
+	err = fs.WriteFile(join(testDir, "testFile"), []byte("testContent"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = fs.Mkdir(join(testDir, "testSubdir"), 0755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A symlink is a reparse point, which older samba cannot store.
+	symlinked := fs.Symlink(join(testDir, "testFile"), join(testDir, "linkToTestFile")) == nil
+
+	full, err := fs.ReadDirFull(testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := fs.ReadDir(testDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 2
+	if symlinked {
+		want = 3
+	}
+	if len(full) != want || len(plain) != want {
+		t.Fatalf("ReadDirFull listed %d entries and ReadDir %d, want %d", len(full), len(plain), want)
+	}
+
+	ids := make(map[uint64]string)
+	for i, fi := range full {
+		if fi.Name() != plain[i].Name() || fi.Size() != plain[i].Size() || fi.Mode() != plain[i].Mode() {
+			t.Errorf("ReadDirFull listed %s (%d, %v), ReadDir %s (%d, %v)",
+				fi.Name(), fi.Size(), fi.Mode(), plain[i].Name(), plain[i].Size(), plain[i].Mode())
+		}
+		stat := fi.Sys().(*smb2.FileStat)
+		if stat.FileId == 0 || ids[stat.FileId] != "" {
+			t.Errorf("%s: file id %#x is zero or also %s's", fi.Name(), stat.FileId, ids[stat.FileId])
+		}
+		ids[stat.FileId] = fi.Name()
+
+		var tag uint32
+		if fi.Name() == "linkToTestFile" {
+			tag = 0xA000000C // IO_REPARSE_TAG_SYMLINK
+		}
+		if stat.ReparseTag != tag {
+			t.Errorf("%s: reparse tag %#x, want %#x", fi.Name(), stat.ReparseTag, tag)
+		}
+	}
+}
+
 func TestFile(t *testing.T) {
 	if fs == nil {
 		t.Skip()
