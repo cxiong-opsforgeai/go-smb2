@@ -13,8 +13,11 @@ type treeConn struct {
 	shareFlags uint32
 	shareType  uint8
 
+	// Not "capabilities": that would shadow the negotiated conn.capabilities
+	// promoted through session.
+	shareCapabilities uint32
+
 	// path string
-	// capabilities uint32
 	// maximalAccess uint32
 }
 
@@ -51,12 +54,12 @@ func treeConnect(s *session, path string, flags uint16, ctx context.Context) (*t
 	}
 
 	tc := &treeConn{
-		session:    s,
-		treeId:     PacketCodec(pkt).TreeId(),
-		shareFlags: r.ShareFlags(),
-		shareType:  r.ShareType(),
+		session:           s,
+		treeId:            PacketCodec(pkt).TreeId(),
+		shareFlags:        r.ShareFlags(),
+		shareType:         r.ShareType(),
+		shareCapabilities: r.Capabilities(),
 		// path:    path,
-		// capabilities: r.Capabilities(),
 		// maximalAccess: r.MaximalAccess(),
 	}
 

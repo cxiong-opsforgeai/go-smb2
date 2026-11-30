@@ -18,6 +18,9 @@ import (
 type fakeFiles struct {
 	appendOnly bool
 
+	// shareFlags and shareCapabilities fill the TREE_CONNECT response.
+	shareFlags, shareCapabilities uint32
+
 	data       []byte
 	overlapped bool
 }
@@ -77,6 +80,8 @@ func (f *fakeFiles) answer(req []byte) []byte {
 		body := make([]byte, 16)
 		le.PutUint16(body[0:], 16)
 		body[2] = SMB2_SHARE_TYPE_DISK
+		le.PutUint32(body[4:], f.shareFlags)
+		le.PutUint32(body[8:], f.shareCapabilities)
 		return response(req, STATUS_SUCCESS, body)
 	case SMB2_CREATE:
 		body := make([]byte, 88)

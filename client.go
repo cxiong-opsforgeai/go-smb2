@@ -267,6 +267,21 @@ func (fs *Share) Umount() error {
 	return fs.treeConn.disconnect(fs.ctx)
 }
 
+// ShareFlags returns the ShareFlags of the share's TREE_CONNECT response
+// (MS-SMB2 2.2.10).
+func (fs *Share) ShareFlags() uint32 {
+	return fs.shareFlags
+}
+
+// Capabilities returns the Capabilities of the share's TREE_CONNECT response
+// (MS-SMB2 2.2.10). A DFS share has SMB2_SHARE_CAP_DFS (0x8) here: MS-SMB2
+// 3.3.5.7 requires it, while SMB2_SHAREFLAG_DFS and SMB2_SHAREFLAG_DFS_ROOT
+// in ShareFlags are optional and Windows never sets them (MS-SMB2 <297>,
+// <298>).
+func (fs *Share) Capabilities() uint32 {
+	return fs.shareCapabilities
+}
+
 func (fs *Share) Create(name string) (*File, error) {
 	return fs.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 }
