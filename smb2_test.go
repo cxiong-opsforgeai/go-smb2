@@ -981,3 +981,37 @@ func TestGlob(t *testing.T) {
 		t.Errorf("unexpected matches: %v != %v", matches5, expected5)
 	}
 }
+
+func TestShareGetSecurityDescriptor(t *testing.T) {
+	if fs == nil {
+		t.Skip()
+	}
+	testFile := fmt.Sprintf("testFile-%d-TestShareGetSecurityDescriptor", os.Getpid())
+	err := fs.WriteFile(testFile, []byte("testContent"), 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Remove(testFile)
+
+	f, err := fs.Open(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	want, err := f.GetSecurityDescriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := fs.GetSecurityDescriptor(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Share.GetSecurityDescriptor = %+v, File.GetSecurityDescriptor = %+v", got, want)
+	}
+
+	if _, err := fs.GetSecurityDescriptor(testFile + "-missing"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("GetSecurityDescriptor(missing) = %v, want os.ErrNotExist", err)
+	}
+}
